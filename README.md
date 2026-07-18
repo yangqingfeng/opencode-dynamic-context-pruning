@@ -234,6 +234,98 @@ LLM providers cache prompts based on exact prefix matching. When DCP prunes cont
 - **Request-based billing** — Providers like GitHub Copilot that charge per request, not tokens.
 - **Uniform token pricing** — Providers like Cerebras that bill cached and uncached tokens at the same rate.
 
+## Session Chaining
+
+Session chaining lets DCP automatically detect when a conversation session is overloaded and generate a handoff document that carries the work forward into a new session. This prevents context-window exhaustion in long-running coding sessions by splitting the work across a chain of sessions.
+
+### How It Works
+
+A four-level composite threshold model determines when to trigger chaining. Each level acts as a gate; all must pass:
+
+- **Level 1 — Gate checks**: Session chaining is enabled, the session is not a sub-agent (or sub-agent chaining is allowed), no handoff has been generated yet, and the chain depth is below the configured maximum.
+- **Level 2 — Context pressure**: DCP's `isContextOverLimits` reports that the session exceeds the configured context limit.
+- **Level 3 — Fatigue signals**: At least 2 of 3 signals must pass: total pruned tokens >= 400K, compression blocks >= 10, nudge anchors (context-limit + turn nudges) >= 3.
+- **Level 4 — Session maturity**: Message count >= the configured minimum (default 300).
+
+### Components
+
+**ChainDetector** — Evaluates `shouldChain()` against the four-level model. Exposes helpers for counting nudge anchors, compression blocks, messages, and total pruned tokens.
+
+**HandoffGenerator** — Creates a structured Markdown handoff document with 8 sections:
+
+| # | Section | Content |
+|---|---------|---------|
+| 1 | Pipeline Status | Current development stage (exploring/planning/implementing/etc.) |
+| 2 | Active Tasks | Pending, in-progress, and completed todo items extracted from `todowrite` calls |
+| 3 | Key Constraints | Explicit constraints and decisions from the last assistant message |
+| 4 | Change Log | Git status, modified files, and recent commits (if project directory is available) |
+| 5 | Background Tasks | Running background agent tasks |
+| 6 | Compression Blocks Index | Table of all compression blocks with ID, topic, status, and token count |
+| 7 | Recent Context | Last 3 user messages and last assistant response summary |
+| 8 | Continuation Guide | Priority actions and stage-appropriate guidance for the next session |
+
+**ChainExecutor** — Orchestrates the flow: generates the handoff document, writes it atomically (`.tmp.{pid}` + rename) to the configured `handoffDirectory`, updates session state (`handoffGenerated`, `handoffFilePath`), and optionally creates a new chained session with the handoff content delivered as the initial prompt.
+
+**ChainRecovery** — On session startup, detects if the current session is a continuation by scanning for auto-continue markers (`[DCP 自动接续 -- 链深度 N] ... ses_XXX`) or manual handoff headers (`# DCP 会话接续 Handoff`), falling back to OpenCode's `parentID`. When a predecessor is found, loads its persisted DCP state and merges compression blocks, tool stats, and accumulated prune tokens into the current session state. The merge strategy: predecessor blocks are appended as inactive, tool counts use `Math.max`, `totalPruneTokens` accumulates, per-session counters reset, and blocks are FIFO-evicted at 500.
+
+### Configuration
+
+Add a `sessionChaining` block to your DCP config file:
+
+```jsonc
+"sessionChaining": {
+    // Enable session chaining
+    "enabled": false,
+    // Auto-create a new session after generating the handoff
+    "autoContinue": false,
+    // Maximum chain depth before forced stop
+    "maxChainDepth": 3,
+    // Minimum messages before chaining is considered
+    "minMessages": 300,
+    // Directory for handoff documents (relative to project root)
+    "handoffDirectory": "document/exports/",
+    // Include compression block index in the handoff document
+    "includeCompressionBlocks": true,
+    // Auto-load predecessor state on session startup
+    "autoLoadState": true,
+    // Allow chaining from sub-agent sessions
+    "allowSubAgentChaining": false
+}
+```
+
+### Commands
+
+Two forms of the chain command:
+
+- `/dcp chain` — Generate a handoff document manually. The document is written to `handoffDirectory` and session state is updated.
+- `/dcp chain --auto` — Generate a handoff document and automatically create a new chained session with the handoff content delivered as its initial prompt.
+
+### Handoff Document Structure
+
+The generated Markdown file contains 8 logical sections. Below is an abbreviated example showing the header metadata:
+
+```markdown
+# DCP 会话接续 Handoff
+
+| 字段 | 值 |
+|------|-----|
+| 源会话 ID | `ses_abc123` |
+| 链深度 | 1/3 |
+| 生成时间 | 2026-07-19T12:00:00.000Z |
+| 模型 | anthropic/claude-sonnet-4.6 |
+
+## 1. 流水线状态
+## 2. 活跃任务
+## 3. 关键约束与决策
+## 4. 变更记录
+## 5. 后台任务
+## 6. 压缩块索引
+## 7. 最近上下文
+## 8. 接续指引
+```
+
+The handoff file path is stored in the session state as `handoffFilePath` and can be used by `ChainRecovery` to provide continuation context in new sessions.
+
 ## License
 
 AGPL-3.0-or-later
