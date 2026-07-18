@@ -47,6 +47,7 @@ const INTERNAL_AGENT_SIGNATURES = [
 ]
 
 export function createSystemPromptHandler(
+    client: any,
     state: SessionState,
     logger: Logger,
     config: PluginConfig,
@@ -69,6 +70,58 @@ export function createSystemPromptHandler(
         if (INTERNAL_AGENT_SIGNATURES.some((sig) => systemText.includes(sig))) {
             logger.info("Skipping DCP system prompt injection for internal agent")
             return
+        }
+
+        if (config.sessionChaining?.enabled && config.sessionChaining.autoLoadState && !state.parentSessionId) {
+            try {
+                let parentSessionId: string | null = null
+
+                if (client?.session?.get) {
+                    const sessionInfo = await client.session.get()
+                    parentSessionId = sessionInfo?.parentID || null
+                }
+
+                if (parentSessionId) {
+                    state.parentSessionId = parentSessionId
+                    state.chainDepth = 1
+
+                    const { loadSessionState } = await import("./state/persistence")
+                    const predecessor = await loadSessionState(parentSessionId, logger)
+                    if (predecessor) {
+                        if (predecessor.prune?.tools) {
+                            for (const [tool, count] of Object.entries(predecessor.prune.tools)) {
+                                const existing = state.prune.tools.get(tool) || 0
+                                state.prune.tools.set(tool, existing + count)
+                            }
+                        }
+                        if (predecessor.nudges?.contextLimitAnchors) {
+                            for (const anchor of predecessor.nudges.contextLimitAnchors) {
+                                state.nudges.contextLimitAnchors.add(anchor)
+                            }
+                        }
+                        if (predecessor.nudges?.turnNudgeAnchors) {
+                            for (const anchor of predecessor.nudges.turnNudgeAnchors) {
+                                state.nudges.turnNudgeAnchors.add(anchor)
+                            }
+                        }
+                        logger.info("Merged predecessor DCP state", { parentSessionId })
+                    }
+
+                    const resumeCtx =
+                        "\n\n[SESSION CHAINING RESUME]\n" +
+                        "This session continues from session `" + parentSessionId + "`. " +
+                        "You are at chain depth " + state.chainDepth + ".\n" +
+                        "Review the handoff document (if any) from the previous session for context.\n"
+                    output.system.push(resumeCtx)
+
+                    logger.info("Session chaining recovery applied", {
+                        parentSessionId,
+                        chainDepth: state.chainDepth,
+                    })
+                }
+            } catch (err: any) {
+                logger.warn("Session chaining recovery failed", { error: err.message })
+            }
         }
 
         const effectivePermission =
@@ -272,6 +325,12 @@ export function createCommandExecuteHandler(
                     ...commandCtx,
                     args: subArgs,
                 })
+                return
+            }
+
+            if (subcommand === "chain") {
+                const { handleChainCommand } = await import("./commands/dcp-chain")
+                await handleChainCommand(commandCtx, subArgs)
                 return
             }
 
