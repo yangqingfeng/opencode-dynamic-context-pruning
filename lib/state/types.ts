@@ -108,4 +108,12 @@ export interface SessionState {
     currentTurn: number
     modelContextLimit: number | undefined
     systemPromptTokens: number | undefined
+    /** 父会话ID（接续链） */
+    parentSessionId: string | null
+    /** 当前链深度（0 = 初始会话） */
+    chainDepth: number
+    /** 是否已生成 Handoff */
+    handoffGenerated: boolean
+    /** Handoff 文件路径 */
+    handoffFilePath: string | null
 }

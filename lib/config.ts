@@ -55,6 +55,17 @@ export interface ExperimentalConfig {
     customPrompts: boolean
 }
 
+export interface SessionChainingConfig {
+    enabled: boolean
+    autoContinue: boolean
+    maxChainDepth: number
+    minMessages: number
+    handoffDirectory: string
+    includeCompressionBlocks: boolean
+    autoLoadState: boolean
+    allowSubAgentChaining: boolean
+}
+
 export interface PluginConfig {
     enabled: boolean
     autoUpdate: boolean
@@ -71,6 +82,7 @@ export interface PluginConfig {
         deduplication: Deduplication
         purgeErrors: PurgeErrors
     }
+    sessionChaining: SessionChainingConfig
 }
 
 type CompressOverride = Partial<CompressConfig>
@@ -134,6 +146,15 @@ export const VALID_CONFIG_KEYS = new Set([
     "strategies.purgeErrors.enabled",
     "strategies.purgeErrors.turns",
     "strategies.purgeErrors.protectedTools",
+    "sessionChaining",
+    "sessionChaining.enabled",
+    "sessionChaining.autoContinue",
+    "sessionChaining.maxChainDepth",
+    "sessionChaining.minMessages",
+    "sessionChaining.handoffDirectory",
+    "sessionChaining.includeCompressionBlocks",
+    "sessionChaining.autoLoadState",
+    "sessionChaining.allowSubAgentChaining",
 ])
 
 function getConfigKeyPaths(obj: Record<string, any>, prefix = ""): string[] {
@@ -701,6 +722,16 @@ const defaultConfig: PluginConfig = {
             protectedTools: [],
         },
     },
+    sessionChaining: {
+        enabled: false,
+        autoContinue: false,
+        maxChainDepth: 3,
+        minMessages: 300,
+        handoffDirectory: "document/exports/",
+        includeCompressionBlocks: true,
+        autoLoadState: true,
+        allowSubAgentChaining: false,
+    },
 }
 
 const GLOBAL_CONFIG_DIR = process.env.XDG_CONFIG_HOME
@@ -798,6 +829,23 @@ function loadConfigFile(configPath: string): ConfigLoadResult {
         return { data: parsed }
     } catch (error: any) {
         return { data: null, parseError: error.message || "Failed to parse config" }
+    }
+}
+
+function mergeSessionChaining(
+    base: SessionChainingConfig,
+    override?: Partial<SessionChainingConfig>,
+): SessionChainingConfig {
+    if (!override) return base
+    return {
+        enabled: override.enabled ?? base.enabled,
+        autoContinue: override.autoContinue ?? base.autoContinue,
+        maxChainDepth: override.maxChainDepth ?? base.maxChainDepth,
+        minMessages: override.minMessages ?? base.minMessages,
+        handoffDirectory: override.handoffDirectory ?? base.handoffDirectory,
+        includeCompressionBlocks: override.includeCompressionBlocks ?? base.includeCompressionBlocks,
+        autoLoadState: override.autoLoadState ?? base.autoLoadState,
+        allowSubAgentChaining: override.allowSubAgentChaining ?? base.allowSubAgentChaining,
     }
 }
 
@@ -926,6 +974,7 @@ function deepCloneConfig(config: PluginConfig): PluginConfig {
                 protectedTools: [...config.strategies.purgeErrors.protectedTools],
             },
         },
+        sessionChaining: { ...config.sessionChaining },
     }
 }
 
@@ -948,6 +997,7 @@ function mergeLayer(config: PluginConfig, data: Record<string, any>): PluginConf
         ],
         compress: mergeCompress(config.compress, data.compress as CompressOverride),
         strategies: mergeStrategies(config.strategies, data.strategies as any),
+        sessionChaining: mergeSessionChaining(config.sessionChaining, data.sessionChaining as any),
     }
 }
 
